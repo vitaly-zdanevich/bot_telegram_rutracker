@@ -111,6 +111,23 @@ Run the same checks as CI:
 ./scripts/check.sh
 ```
 
+Generate the LCOV report that SonarQube imports:
+
+```bash
+./scripts/coverage.sh
+```
+
+On a system Rust installation without `llvm-tools-preview`, explicitly use a
+compatible `llvm-cov` and `llvm-profdata` from `PATH`:
+
+```bash
+RUTRACKER_COVERAGE_USE_SYSTEM_LLVM=1 ./scripts/coverage.sh
+```
+
+SonarQube Cloud imports Rust LCOV through `sonar.rust.lcov.reportPaths`: https://docs.sonarsource.com/sonarqube-cloud/enriching/test-coverage/test-coverage-parameters/#rust
+
+cargo-llvm-cov documents LCOV generation with `--lcov --output-path`: https://github.com/taiki-e/cargo-llvm-cov
+
 Enable the tracked pre-commit hook for this clone:
 
 ```bash
