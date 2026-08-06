@@ -8,7 +8,7 @@ cd "$repo_root"
 # or older runtime can reintroduce GitHub's Node.js 20 deprecation warning.
 expected_checkout_ref="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 mapfile -t checkout_refs < <(
-	rg --no-filename --only-matching 'actions/checkout@[[:alnum:]._-]+' .github/workflows
+	git grep -h -o -E 'actions/checkout@[[:alnum:]._-]+' -- .github/workflows
 )
 
 if ((${#checkout_refs[@]} == 0)); then
