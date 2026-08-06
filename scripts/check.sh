@@ -9,3 +9,4 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 terraform fmt -check -recursive infra
 ./scripts/tests/coverage.sh
+./scripts/tests/github-actions.sh
