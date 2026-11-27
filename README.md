@@ -185,7 +185,15 @@ For VM-only mode without Lambda, stop `telegram-rutracker-vm-worker.service` and
 
 Telegram delivery mode matters: a bot cannot reliably use webhook delivery and long polling at the same time. The poller calls `deleteWebhook` before `getUpdates`. To move a bot to a local Bot API server, tdlib documents using `logOut` from the public server first: https://github.com/tdlib/telegram-bot-api
 
-Generic VM deployments need the same pieces as Oracle: tdlib `telegram-bot-api --local`, one of the Rust VM binaries, the environment variables below, and a process manager such as systemd. Oracle Terraform is only one ready-made recipe.
+Generic node deployments need the same pieces as Oracle: tdlib `telegram-bot-api --local`, one of the Rust node binaries, the environment variables below, and a process manager such as systemd or OpenRC. Oracle Terraform is only one ready-made recipe.
+
+Gentoo Linux ebuilds for both `net-im/telegram-bot-api` and `net-im/telegram-rutracker-bot` (with OpenRC services) are available in [`vitaly-zdanevich-overlay`](https://github.com/vitaly-zdanevich/gentoo-overlay):
+
+```bash
+eselect repository enable vitaly-zdanevich-overlay
+emaint sync -r vitaly-zdanevich-overlay
+emerge --ask net-im/telegram-rutracker-bot
+```
 
 ## Configuration
 

@@ -3339,11 +3339,11 @@ fn help_text(max_file_mb: u64) -> String {
             "Send a RuTracker search string. I search rutracker.org titles and return matching topics.\n\n",
             "Use <code>c text</code> to search categories. Category buttons return the 10 most recent topics from that category.\n\n",
             "Use <code>/author</code> to show the 10 most recent topics from RuTracker's author releases forum.\n\n",
-            "Use <code>/stat</code> to show torrents currently seeding from the VM, including uploaded bytes and ratio.\n\n",
+            "Use <code>/stat</code> to show torrents currently seeding from the node, including uploaded bytes and ratio.\n\n",
             "{}\n\n",
             "Torrent downloads use librqbit, the rqbit torrent client library: ",
             "https://github.com/ikatson/rqbit\n\n",
-            "When RuTracker is unavailable after retries, VM deployments can search a local SQLite index built from RuTracker's XML dump fallback: ",
+            "When RuTracker is unavailable after retries, node deployments can search a local SQLite index built from RuTracker's XML dump fallback: ",
             "https://rutracker.org/forum/viewtopic.php?t=5591249\n\n",
             "AWS Lambda can run one invocation for at most 15 minutes: ",
             "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html\n\n",
@@ -3464,7 +3464,7 @@ fn format_bytes(bytes: u64) -> String {
 
 fn seed_stats_text(stats: &[SeedTorrentStats]) -> String {
     if stats.is_empty() {
-        return "No torrents are currently seeding from this VM.".to_string();
+        return "No torrents are currently seeding from this node.".to_string();
     }
     let total_uploaded = stats
         .iter()
@@ -3472,7 +3472,7 @@ fn seed_stats_text(stats: &[SeedTorrentStats]) -> String {
         .sum::<u64>();
     let total_size = stats.iter().map(|torrent| torrent.total_bytes).sum::<u64>();
     let mut text = format!(
-        "<b>Seeding from VM</b>\nTorrents: {}\nUploaded: {}; ratio: {}",
+        "<b>Seeding from node</b>\nTorrents: {}\nUploaded: {}; ratio: {}",
         stats.len(),
         format_bytes(total_uploaded),
         format_ratio(total_uploaded, total_size)
@@ -4249,7 +4249,7 @@ mod tests {
             upload_speed: "1.25 MiB/s".to_string(),
         }]);
 
-        assert!(text.contains("<b>Seeding from VM</b>"));
+        assert!(text.contains("<b>Seeding from node</b>"));
         assert!(text.contains("<b>Album &amp; Singles</b>"));
         assert!(text.contains("Uploaded: 75.0 MB; ratio: 1.50; up: 1.25 MiB/s"));
     }
