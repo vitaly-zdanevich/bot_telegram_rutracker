@@ -228,6 +228,8 @@ Environment variables:
 - `RUTRACKER_CATALOG_ENABLED`, default `false`; Oracle VM Terraform sets `true`
 - `RUTRACKER_CATALOG_PATH`, default `/var/lib/telegram-rutracker-bot/catalog/rutracker.sqlite` when catalog fallback is enabled
 - `RUTRACKER_CATALOG_XML_TOPIC_ID`, default `5591249`, the current unofficial XML dump topic: https://rutracker.org/forum/viewtopic.php?t=5591249
+- `RUTRACKER_CATALOG_MAGNET`, optional magnet override for `rutracker-catalog-updater` to skip scraping the dump topic over HTTP
+- `RUTRACKER_CATALOG_XML_PATH`, optional local `.xml` or `.xml.xz` dump path for `rutracker-catalog-updater` to rebuild the SQLite index directly without HTTP or BitTorrent downloads
 - `RUTRACKER_CATALOG_DOWNLOAD_TIMEOUT_SECONDS`, default `43200` in Oracle Terraform
 - `TMP_DIR`, default `/tmp`
 

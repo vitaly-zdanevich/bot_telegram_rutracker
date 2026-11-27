@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use encoding_rs::WINDOWS_1251;
 use regex::Regex;
+use reqwest::StatusCode;
 use reqwest::header::{COOKIE, HeaderMap, HeaderValue};
 use scraper::{ElementRef, Html, Node, Selector};
 use serde::{Deserialize, Serialize};
@@ -388,86 +389,64 @@ impl RutrackerClient {
     }
 
     async fn get_html_with_retries(&self, url: Url) -> Result<String> {
-        let mut last_error = None;
-        for attempt in 1..=self.max_attempts {
-            match self.http.get(url.clone()).send().await {
-                Ok(response) => match response.error_for_status() {
-                    Ok(response) => match decode_response(response).await {
-                        Ok(html) => return Ok(html),
-                        Err(err) => {
-                            warn!(
-                                url = %url,
-                                attempt,
-                                max_attempts = self.max_attempts,
-                                error = %err,
-                                "failed to decode RuTracker response"
-                            );
-                            last_error = Some(err);
-                        }
-                    },
-                    Err(err) => {
-                        warn!(
-                            url = %url,
-                            attempt,
-                            max_attempts = self.max_attempts,
-                            error = %err,
-                            "RuTracker request failed"
-                        );
-                        last_error = Some(anyhow!(err));
-                    }
-                },
-                Err(err) => {
-                    warn!(
-                        url = %url,
-                        attempt,
-                        max_attempts = self.max_attempts,
-                        error = %err,
-                        "RuTracker request failed"
-                    );
-                    last_error = Some(anyhow!(err));
-                }
-            }
-            self.sleep_before_next_attempt(attempt).await;
-        }
-        Err(last_error.unwrap_or_else(|| anyhow!("RuTracker request failed without error")))
+        self.send_html_with_retries(url.clone(), || self.http.get(url.clone()))
+            .await
     }
 
     async fn post_body_with_retries(&self, url: Url, body: Vec<u8>) -> Result<String> {
-        let mut last_error = None;
-        for attempt in 1..=self.max_attempts {
-            match self
-                .http
+        self.send_html_with_retries(url.clone(), || {
+            self.http
                 .post(url.clone())
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(body.clone())
-                .send()
-                .await
-            {
-                Ok(response) => match response.error_for_status() {
-                    Ok(response) => match decode_response(response).await {
-                        Ok(html) => return Ok(html),
+        })
+        .await
+    }
+
+    async fn send_html_with_retries<F>(&self, url: Url, mut build_request: F) -> Result<String>
+    where
+        F: FnMut() -> reqwest::RequestBuilder,
+    {
+        let mut last_error = None;
+        for attempt in 1..=self.max_attempts {
+            match build_request().send().await {
+                Ok(response) => {
+                    if is_cloudflare_challenge(response.status(), response.headers()) {
+                        warn!(
+                            url = %url,
+                            attempt,
+                            max_attempts = self.max_attempts,
+                            status = %response.status(),
+                            "RuTracker returned Cloudflare challenge; skipping remaining retries"
+                        );
+                        bail!("RuTracker returned Cloudflare challenge (HTTP 403) for {url}");
+                    }
+                    match response.error_for_status() {
+                        Ok(response) => match decode_response(response).await {
+                            Ok(html) => return Ok(html),
+                            Err(err) => {
+                                warn!(
+                                    url = %url,
+                                    attempt,
+                                    max_attempts = self.max_attempts,
+                                    error = %err,
+                                    "failed to decode RuTracker response"
+                                );
+                                last_error = Some(err);
+                            }
+                        },
                         Err(err) => {
                             warn!(
                                 url = %url,
                                 attempt,
                                 max_attempts = self.max_attempts,
                                 error = %err,
-                                "failed to decode RuTracker response"
+                                "RuTracker request failed"
                             );
-                            last_error = Some(err);
+                            last_error = Some(anyhow!(err));
                         }
-                    },
-                    Err(err) => {
-                        warn!(
-                            url = %url,
-                            attempt,
-                            max_attempts = self.max_attempts,
-                            error = %err,
-                            "RuTracker request failed"
-                        );
-                        last_error = Some(anyhow!(err));
                     }
-                },
+                }
                 Err(err) => {
                     warn!(
                         url = %url,
@@ -489,6 +468,14 @@ impl RutrackerClient {
             sleep(Duration::from_millis(250 * attempt as u64)).await;
         }
     }
+}
+
+fn is_cloudflare_challenge(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::FORBIDDEN
+        && headers
+            .get("cf-mitigated")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("challenge"))
 }
 
 fn forum_url_for(base_url: &Url, path: &str) -> Result<Url> {
@@ -2902,5 +2889,116 @@ mod tests {
         assert_eq!(nodes.len(), 3);
         assert_eq!(nodes[0].id, 123);
         assert_eq!(nodes[0].name, "Indie Music");
+    }
+
+    #[test]
+    fn detects_cloudflare_challenge_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-mitigated", HeaderValue::from_static("challenge"));
+        assert!(is_cloudflare_challenge(StatusCode::FORBIDDEN, &headers));
+        assert!(!is_cloudflare_challenge(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &headers
+        ));
+
+        headers.insert("cf-mitigated", HeaderValue::from_static(" Challenge "));
+        assert!(is_cloudflare_challenge(StatusCode::FORBIDDEN, &headers));
+
+        headers.insert("cf-mitigated", HeaderValue::from_static("other"));
+        assert!(!is_cloudflare_challenge(StatusCode::FORBIDDEN, &headers));
+
+        let empty = HeaderMap::new();
+        assert!(!is_cloudflare_challenge(StatusCode::FORBIDDEN, &empty));
+    }
+
+    #[tokio::test]
+    async fn fails_fast_on_cloudflare_challenge_for_get_and_post() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::Router;
+        use axum::http::StatusCode as AxumStatus;
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+
+        let get_hits = Arc::new(AtomicUsize::new(0));
+        let post_hits = Arc::new(AtomicUsize::new(0));
+        let retry_hits = Arc::new(AtomicUsize::new(0));
+
+        let get_hits_route = Arc::clone(&get_hits);
+        let post_hits_route = Arc::clone(&post_hits);
+        let retry_hits_route = Arc::clone(&retry_hits);
+
+        let app = Router::new()
+            .route(
+                "/forum/challenge-get",
+                get(move || {
+                    let hits = Arc::clone(&get_hits_route);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            AxumStatus::FORBIDDEN,
+                            [("cf-mitigated", "challenge")],
+                            "Just a moment...",
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/forum/challenge-post",
+                post(move || {
+                    let hits = Arc::clone(&post_hits_route);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            AxumStatus::FORBIDDEN,
+                            [("cf-mitigated", "challenge")],
+                            "Just a moment...",
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/forum/flaky",
+                get(move || {
+                    let hits = Arc::clone(&retry_hits_route);
+                    async move {
+                        let attempt = hits.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            (AxumStatus::SERVICE_UNAVAILABLE, "try again").into_response()
+                        } else {
+                            (AxumStatus::OK, "recovered").into_response()
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}/forum");
+        let client = RutrackerClient::new(&[base_url], None, None, 5, 5).unwrap();
+
+        let get_url = Url::parse(&format!("http://{addr}/forum/challenge-get")).unwrap();
+        let get_err = client.get_html_with_retries(get_url).await.unwrap_err();
+        assert!(get_err.to_string().contains("Cloudflare challenge"));
+        assert_eq!(get_hits.load(Ordering::SeqCst), 1);
+
+        let post_url = Url::parse(&format!("http://{addr}/forum/challenge-post")).unwrap();
+        let post_err = client
+            .post_body_with_retries(post_url, b"a=1".to_vec())
+            .await
+            .unwrap_err();
+        assert!(post_err.to_string().contains("Cloudflare challenge"));
+        assert_eq!(post_hits.load(Ordering::SeqCst), 1);
+
+        let flaky_url = Url::parse(&format!("http://{addr}/forum/flaky")).unwrap();
+        let html = client.get_html_with_retries(flaky_url).await.unwrap();
+        assert_eq!(html, "recovered");
+        assert_eq!(retry_hits.load(Ordering::SeqCst), 2);
+
+        server.abort();
     }
 }

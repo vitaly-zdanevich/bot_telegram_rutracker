@@ -39,31 +39,61 @@ async fn main() -> Result<()> {
         DEFAULT_CATALOG_DOWNLOAD_TIMEOUT_SECONDS,
     )?;
 
-    let credentials = match (
-        config.rutracker_username.as_deref(),
-        config.rutracker_password.as_deref(),
-    ) {
-        (Some(username), Some(password)) => Some(RutrackerCredentials::new(username, password)?),
-        _ => None,
-    };
-    let rutracker = RutrackerClient::new(
-        &config.rutracker_base_urls,
-        config.rutracker_cookie.as_deref(),
-        credentials,
-        config.http_timeout_seconds,
-        config.http_max_attempts,
-    )?;
-    let topic = rutracker
-        .topic(topic_id)
-        .await
-        .with_context(|| format!("failed to fetch RuTracker catalog topic {topic_id}"))?;
-    let magnet = require_magnet(&topic)?.to_string();
-    let source = CatalogSourceMetadata {
-        topic_id,
-        topic_title: (!topic.title.trim().is_empty()).then(|| topic.title.clone()),
-        topic_date: topic.publication_date.clone(),
-        info_hash: magnet_info_hash(&magnet).unwrap_or_default(),
-        magnet: magnet.clone(),
+    if let Some(local_xml) = optional_env("RUTRACKER_CATALOG_XML_PATH") {
+        let xml_path = PathBuf::from(local_xml);
+        let source = manual_xml_source(topic_id, &xml_path);
+        info!(
+            xml_path = %xml_path.display(),
+            db_path = %catalog_path.display(),
+            "rebuilding local catalog index from RUTRACKER_CATALOG_XML_PATH"
+        );
+        let stats = rebuild_catalog_from_xml_with_source(&xml_path, catalog_path, &source)?;
+        info!(
+            torrents = stats.torrents,
+            forums = stats.forums,
+            "rebuilt local RuTracker catalog"
+        );
+        return Ok(());
+    }
+
+    let (magnet, source) = if let Some(manual_magnet) = optional_env("RUTRACKER_CATALOG_MAGNET") {
+        let source = manual_magnet_source(topic_id, &manual_magnet)?;
+        info!(
+            topic_id,
+            info_hash = %source.info_hash,
+            "using RUTRACKER_CATALOG_MAGNET override"
+        );
+        (manual_magnet, source)
+    } else {
+        let credentials = match (
+            config.rutracker_username.as_deref(),
+            config.rutracker_password.as_deref(),
+        ) {
+            (Some(username), Some(password)) => {
+                Some(RutrackerCredentials::new(username, password)?)
+            }
+            _ => None,
+        };
+        let rutracker = RutrackerClient::new(
+            &config.rutracker_base_urls,
+            config.rutracker_cookie.as_deref(),
+            credentials,
+            config.http_timeout_seconds,
+            config.http_max_attempts,
+        )?;
+        let topic = rutracker
+            .topic(topic_id)
+            .await
+            .with_context(|| format!("failed to fetch RuTracker catalog topic {topic_id}"))?;
+        let magnet = require_magnet(&topic)?.to_string();
+        let source = CatalogSourceMetadata {
+            topic_id,
+            topic_title: (!topic.title.trim().is_empty()).then(|| topic.title.clone()),
+            topic_date: topic.publication_date.clone(),
+            info_hash: magnet_info_hash(&magnet).unwrap_or_default(),
+            magnet: magnet.clone(),
+        };
+        (magnet, source)
     };
 
     let catalog_dir = catalog_path
@@ -137,6 +167,33 @@ async fn main() -> Result<()> {
         warn!(error = %err, path = %download_dir.display(), "failed to remove catalog download directory");
     }
     Ok(())
+}
+
+fn manual_xml_source(topic_id: u64, xml_path: &Path) -> CatalogSourceMetadata {
+    let title = xml_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
+    CatalogSourceMetadata {
+        topic_id,
+        topic_title: title,
+        topic_date: None,
+        info_hash: String::new(),
+        magnet: String::new(),
+    }
+}
+
+fn manual_magnet_source(topic_id: u64, magnet: &str) -> Result<CatalogSourceMetadata> {
+    if !magnet.starts_with("magnet:?") {
+        anyhow::bail!("RUTRACKER_CATALOG_MAGNET must start with magnet:?");
+    }
+    Ok(CatalogSourceMetadata {
+        topic_id,
+        topic_title: None,
+        topic_date: None,
+        info_hash: magnet_info_hash(magnet).unwrap_or_default(),
+        magnet: magnet.to_string(),
+    })
 }
 
 fn catalog_source_matches(
@@ -229,7 +286,11 @@ fn collect_xml_dump_candidates(root: &Path, candidates: &mut Vec<PathBuf>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::{catalog_source_matches, magnet_info_hash};
+    use std::path::Path;
+
+    use super::{
+        catalog_source_matches, magnet_info_hash, manual_magnet_source, manual_xml_source,
+    };
     use telegram_rutracker_bot::catalog::CatalogSourceMetadata;
 
     fn source(info_hash: &str, topic_date: Option<&str>) -> CatalogSourceMetadata {
@@ -272,5 +333,22 @@ mod tests {
             &source("", Some("2026-june-18")),
             &source("", Some("2026-june-19")),
         ));
+    }
+
+    #[test]
+    fn builds_manual_magnet_and_xml_sources() {
+        let magnet = "magnet:?xt=urn:btih:abcdef0123&dn=dump";
+        let from_magnet = manual_magnet_source(5_591_249, magnet).unwrap();
+        assert_eq!(from_magnet.topic_id, 5_591_249);
+        assert_eq!(from_magnet.info_hash, "ABCDEF0123");
+        assert_eq!(from_magnet.magnet, magnet);
+        assert!(manual_magnet_source(5_591_249, "https://example.com").is_err());
+
+        let from_xml = manual_xml_source(5_591_249, Path::new("/tmp/rutracker-2026.xml.xz"));
+        assert_eq!(
+            from_xml.topic_title.as_deref(),
+            Some("rutracker-2026.xml.xz")
+        );
+        assert!(from_xml.info_hash.is_empty());
     }
 }
