@@ -43,6 +43,11 @@ const RUTRACKER_UNAVAILABLE_TEXT: &str = concat!(
     "<a href=\"https://t.me/rutracker_news\">@rutracker_news</a>.\n",
     "RuTracker runs on low-cost community infrastructure; please consider donating to them."
 );
+const RUTRACKER_UNAVAILABLE_LOCAL_CATALOG_EMPTY_TEXT: &str = concat!(
+    "RuTracker is unavailable from this bot backend right now ",
+    "(<a href=\"https://t.me/rutracker_news\">@rutracker_news</a>), ",
+    "and no matches were found in the local XML catalog."
+);
 const WORKER_FUNCTION_NAME_ENV: &str = "WORKER_FUNCTION_NAME";
 const VM_WORKER_URL_ENV: &str = "VM_WORKER_URL";
 const VM_WORKER_SECRET_ENV: &str = "VM_WORKER_SECRET";
@@ -61,7 +66,7 @@ const RESOLVING_FILES_STATUS_TEXT: &str =
 type CacheStore<K, T> = Mutex<HashMap<K, CacheEntry<T>>>;
 
 static UPDATE_CACHE: OnceLock<CacheStore<i64, ()>> = OnceLock::new();
-static SEARCH_CACHE: OnceLock<CacheStore<String, Vec<SearchResult>>> = OnceLock::new();
+static SEARCH_CACHE: OnceLock<CacheStore<String, CachedSearch>> = OnceLock::new();
 static TOPIC_CACHE: OnceLock<CacheStore<u64, TopicDetails>> = OnceLock::new();
 static COMMENT_PAGE_CACHE: OnceLock<CacheStore<(u64, u32), TopicDetails>> = OnceLock::new();
 static CATEGORIES_CACHE: OnceLock<CacheStore<String, Vec<crate::rutracker::ForumNode>>> =
@@ -82,6 +87,12 @@ const SELECTION_FILE_BUTTON_LABEL_CHARS: usize = 48;
 struct CacheEntry<T> {
     value: T,
     created_at: u64,
+}
+
+#[derive(Clone)]
+struct CachedSearch {
+    results: Vec<SearchResult>,
+    used_local_catalog: bool,
 }
 
 #[derive(Clone)]
@@ -812,8 +823,8 @@ impl App {
             return Ok(());
         }
 
-        let results = match self.cached_search(query, None).await {
-            Ok(results) => results,
+        let search = match self.cached_search(query, None).await {
+            Ok(search) => search,
             Err(err) => {
                 warn!(error = %err, "RuTracker unavailable for inline query");
                 self.telegram
@@ -825,8 +836,17 @@ impl App {
                 return Ok(());
             }
         };
+        if search.results.is_empty() && search.used_local_catalog {
+            self.telegram
+                .answer_inline_query(
+                    &inline_query.id,
+                    vec![rutracker_unavailable_local_catalog_empty_inline_result()],
+                )
+                .await?;
+            return Ok(());
+        }
         let mut inline_results = Vec::new();
-        for result in results.into_iter().take(10) {
+        for result in search.results.into_iter().take(10) {
             if result.local_catalog {
                 cache_set(
                     LOCAL_RESULT_CACHE.get_or_init(|| Mutex::new(HashMap::new())),
@@ -939,20 +959,30 @@ impl App {
             .send_status_message(chat_id, "Searching RuTracker...")
             .await?;
         self.try_send_typing(chat_id).await;
-        let results = match self.cached_search(query, forum_id).await {
-            Ok(results) => results,
+        let search = match self.cached_search(query, forum_id).await {
+            Ok(search) => search,
             Err(err) => {
                 self.edit_rutracker_unavailable(progress, &err).await?;
                 return Ok(());
             }
         };
-        if results.is_empty() {
-            self.telegram
-                .edit_message(progress, "No RuTracker title matches found.", None)
-                .await?;
+        if search.results.is_empty() {
+            if search.used_local_catalog {
+                self.telegram
+                    .edit_message(
+                        progress,
+                        RUTRACKER_UNAVAILABLE_LOCAL_CATALOG_EMPTY_TEXT,
+                        Some(rutracker_unavailable_keyboard()),
+                    )
+                    .await?;
+            } else {
+                self.telegram
+                    .edit_message(progress, "No RuTracker title matches found.", None)
+                    .await?;
+            }
             return Ok(());
         }
-        if results.iter().any(|result| result.local_catalog) {
+        if search.used_local_catalog || search.results.iter().any(|result| result.local_catalog) {
             self.telegram
                 .edit_message(
                     progress,
@@ -964,7 +994,7 @@ impl App {
             self.telegram.try_delete_message(progress).await;
         }
 
-        for result in results {
+        for result in search.results {
             if result.local_catalog {
                 cache_set(
                     LOCAL_RESULT_CACHE.get_or_init(|| Mutex::new(HashMap::new())),
@@ -2618,7 +2648,7 @@ impl App {
             .await
     }
 
-    async fn cached_search(&self, query: &str, forum_id: Option<u64>) -> Result<Vec<SearchResult>> {
+    async fn cached_search(&self, query: &str, forum_id: Option<u64>) -> Result<CachedSearch> {
         let key = format!("{}:{}", forum_id.unwrap_or(0), query);
         if let Some(value) = cache_get(
             SEARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new())),
@@ -2631,20 +2661,28 @@ impl App {
             .search(query, forum_id, self.config.search_limit)
             .await
         {
-            Ok(value) => value,
+            Ok(results) => CachedSearch {
+                results,
+                used_local_catalog: false,
+            },
             Err(err) => {
-                if let Some(value) = self.offline_catalog_search(query, forum_id, &err)? {
-                    value
+                if let Some(results) = self.offline_catalog_search(query, forum_id, &err)? {
+                    CachedSearch {
+                        results,
+                        used_local_catalog: true,
+                    }
                 } else {
                     return Err(err);
                 }
             }
         };
-        cache_set(
-            SEARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new())),
-            key,
-            value.clone(),
-        );
+        if !(value.used_local_catalog && value.results.is_empty()) {
+            cache_set(
+                SEARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new())),
+                key,
+                value.clone(),
+            );
+        }
         Ok(value)
     }
 
@@ -2664,7 +2702,7 @@ impl App {
         match catalog.search(query, forum_id, self.config.search_limit) {
             Ok(results) if results.is_empty() => {
                 warn!(error = %live_error, "RuTracker unavailable and local catalog returned no matches");
-                Ok(None)
+                Ok(Some(results))
             }
             Ok(results) => {
                 warn!(
@@ -3209,6 +3247,21 @@ fn rutracker_unavailable_inline_result() -> Value {
         "description": "Check @rutracker_news for status",
         "input_message_content": {
             "message_text": RUTRACKER_UNAVAILABLE_TEXT,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true,
+        },
+        "reply_markup": rutracker_unavailable_keyboard(),
+    })
+}
+
+fn rutracker_unavailable_local_catalog_empty_inline_result() -> Value {
+    serde_json::json!({
+        "type": "article",
+        "id": "rutracker-local-catalog-empty",
+        "title": "No matches in local catalog",
+        "description": "RuTracker is unavailable right now; check @rutracker_news",
+        "input_message_content": {
+            "message_text": RUTRACKER_UNAVAILABLE_LOCAL_CATALOG_EMPTY_TEXT,
             "parse_mode": "HTML",
             "disable_web_page_preview": true,
         },
@@ -4076,9 +4129,10 @@ mod tests {
         message_has_files_section, message_has_section, metadata_download_prompt_limit,
         now_seconds, parse_author_description_callback, parse_comments_callback,
         remove_callback_button, resolving_files_text, rich_message_payload_char_count,
-        seed_stats_text, selection_file_button_label, should_preserve_callback_message_body,
-        telegram_command_name, topic_download_prompt_limit, topic_title_link,
-        verify_vm_worker_signature, vm_worker_signature,
+        rutracker_unavailable_local_catalog_empty_inline_result, seed_stats_text,
+        selection_file_button_label, should_preserve_callback_message_body, telegram_command_name,
+        topic_download_prompt_limit, topic_title_link, verify_vm_worker_signature,
+        vm_worker_signature,
     };
 
     fn test_app() -> App {
@@ -5268,5 +5322,57 @@ mod tests {
         let help = help_text(2000);
         assert!(help.contains("2000 MB"));
         assert!(help.contains("https://github.com/tdlib/telegram-bot-api"));
+    }
+
+    #[test]
+    fn offline_catalog_search_distinguishes_empty_matches_from_missing_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("catalog.sqlite");
+        let xml_path = temp.path().join("dump.xml");
+        std::fs::write(
+            &xml_path,
+            r#"<root>
+  <torrent id="101" registred_at="2026.10.31 12:00:00" unixts="1793448000" size="1024">
+    <title>Boards of Canada - Geogaddi</title>
+    <torrent hash="ABCDEF0123456789ABCDEF0123456789ABCDEF01" tracker_id="4"/>
+    <forum id="1">Electronic</forum>
+  </torrent>
+</root>"#,
+        )
+        .unwrap();
+
+        let mut missing_config = test_app().config;
+        missing_config.rutracker_catalog_path = Some(db_path.clone());
+        let app = App::new(missing_config).unwrap();
+        let live_err = anyhow::anyhow!("Cloudflare challenge");
+        assert!(
+            app.offline_catalog_search("nothing", None, &live_err)
+                .unwrap()
+                .is_none()
+        );
+
+        crate::catalog::rebuild_catalog_from_xml(&xml_path, &db_path).unwrap();
+        let empty = app
+            .offline_catalog_search("zzzznonexistent", None, &live_err)
+            .unwrap()
+            .expect("installed catalog with zero matches should return Some(empty)");
+        assert!(empty.is_empty());
+
+        let found = app
+            .offline_catalog_search("Geogaddi", None, &live_err)
+            .unwrap()
+            .expect("installed catalog should return matches");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].topic_id, 101);
+        assert!(found[0].local_catalog);
+
+        let inline = rutracker_unavailable_local_catalog_empty_inline_result();
+        assert_eq!(inline["id"], "rutracker-local-catalog-empty");
+        assert!(
+            inline["input_message_content"]["message_text"]
+                .as_str()
+                .unwrap()
+                .contains("no matches were found in the local XML catalog")
+        );
     }
 }

@@ -79,7 +79,7 @@ variable "vm_worker_timeout_ms" {
 variable "rutracker_base_urls" {
   description = "Comma-separated RuTracker forum base URLs tried in order."
   type        = string
-  default     = "https://rutracker.org/forum,https://rutracker.net/forum,https://rutracker.nl/forum"
+  default     = "https://rutracker.org/forum,https://rutracker.net/forum"
 }
 
 variable "rutracker_cookie" {

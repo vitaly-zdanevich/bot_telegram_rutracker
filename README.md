@@ -210,7 +210,7 @@ Environment variables:
 - `IMAGE_CACHE_PUBLIC_BASE_URL`, optional public VM worker base URL for cached rich Description images
 - `IMAGE_CACHE_DIR`, default `$TMP_DIR/image-cache`, stores cached rich Description images
 - `ALLOWED_TELEGRAM_USER_IDS`, comma-separated; empty means public
-- `RUTRACKER_BASE_URLS`, comma-separated forum base URLs tried in order; default `https://rutracker.org/forum,https://rutracker.net/forum,https://rutracker.nl/forum`
+- `RUTRACKER_BASE_URLS`, comma-separated forum base URLs tried in order; default `https://rutracker.org/forum,https://rutracker.net/forum`
 - `RUTRACKER_BASE_URL`, backward-compatible single URL fallback when `RUTRACKER_BASE_URLS` is not set
 - `RUTRACKER_USERNAME` and `RUTRACKER_PASSWORD`, optional authenticated search credentials
 - `RUTRACKER_COOKIE`, optional fallback; credentials are preferred

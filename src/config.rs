@@ -6,8 +6,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::TELEGRAM_MAX_FILE_MB_DEFAULT;
 
-const DEFAULT_RUTRACKER_BASE_URLS: &str =
-    "https://rutracker.org/forum,https://rutracker.net/forum,https://rutracker.nl/forum";
+const DEFAULT_RUTRACKER_BASE_URLS: &str = "https://rutracker.org/forum,https://rutracker.net/forum";
 const DEFAULT_TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
 const DEFAULT_SEARCH_LIMIT: usize = 10;
 const DEFAULT_HTTP_TIMEOUT_SECONDS: u64 = 25;

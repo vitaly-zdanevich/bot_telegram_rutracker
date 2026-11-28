@@ -163,7 +163,7 @@ variable "allowed_telegram_user_ids" {
 variable "rutracker_base_urls" {
   description = "Comma-separated RuTracker forum base URLs tried in order."
   type        = string
-  default     = "https://rutracker.org/forum,https://rutracker.net/forum,https://rutracker.nl/forum"
+  default     = "https://rutracker.org/forum,https://rutracker.net/forum"
 }
 
 variable "image_cache_public_base_url" {
